@@ -1,0 +1,50 @@
+.idea
+**/__pycache__
+*.pyc
+
+__pycache__/
+*.py[cod]
+*$py.class
+
+.venv/
+venv/
+env/
+ENV/
+
+# Virtualenvs created during work/testing
+.venv311/
+
+# Python cache and build
+build/
+dist/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+
+# OS and editor
+.DS_Store
+.vscode/
+.idea/
+
+# pip / wheel
+pip-wheel-metadata/
+
+# Temporary files
+*.log
+*.bak
+
+# Keep migrations (we added an initial migration) but ignore compiled migration caches
+# (leave LegacySite/migrations/0001_initial.py tracked)
+!LegacySite/migrations/0001_initial.py
+
+db.sqlite3
+*.sqlite3
+
+.env
+.env.local
+__pycache__/
+*.pyc
+.idea/
+.vscode/
+.DS_Store
+*.log

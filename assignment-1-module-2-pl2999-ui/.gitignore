@@ -1,0 +1,11 @@
+# build artifacts
+giftcardreader
+giftcardreader.original
+giftcardreader.asan
+giftcardreader.ubsan
+
+# macOS debug symbols
+*.dSYM/
+
+# misc
+.DS_Store

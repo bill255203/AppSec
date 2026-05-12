@@ -1,0 +1,28 @@
+# build artifacts
+giftcardreader
+giftcardreader.original
+giftcardreader.asan
+giftcardreader.ubsan
+
+# AFL/coverage builds
+giftcardreader.afl
+giftcardreader.cov
+giftcardreader.cov.dSYM/
+
+# coverage / gcov / lcov outputs
+coverage.info
+coverage_html/
+*.gcda
+*.gcno
+*.gcov
+afl_out/
+afl_in/
+
+# compiled objects
+*.o
+
+# macOS debug symbols
+*.dSYM/
+
+# misc
+.DS_Store

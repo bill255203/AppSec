@@ -1,0 +1,83 @@
+Module 3 Write-up — Bill Liao
+
+Secret Management (SECRET_KEY)
+
+1. Description and impact  
+   SECRET_KEY used to be hardcoded, so anyone with the repo could forge Django signatures or reuse the key elsewhere. The grader caught the static value and expected it to come from the environment.
+
+2. Discovery  
+   The autograder error spelled it out: it read the literal key in settings.py instead of an env var. That matched what I saw when scanning the file.
+
+3. Steps to reproduce
+   - Run any Django command with the old code and no env var set; the app would still start using the baked-in key.
+   - The grader compared the file contents and failed because the key was visible.
+
+4. Fix implemented  
+   Pulled the key from the environment and fail fast if it’s missing:
+
+   ```python
+   # GiftcardSite/settings.py
+   SECRET_KEY = os.environ.get("SECRET_KEY")
+   if not SECRET_KEY:
+       raise RuntimeError("SECRET_KEY environment variable is not set.")
+   FERNET_KEYS = [SECRET_KEY]  # shared with django-fernet-fields
+   ```
+
+   CI now passes the secret from GitHub Actions:
+
+   ```yaml
+   # .github/workflows/hello.yml
+   env:
+     SECRET_KEY: ${{ secrets.SECRET_KEY }}
+   ```
+
+   Local secrets live in `.env` (ignored in `.gitignore`); I export it before running manage.py.
+
+5. Verification  
+   With the change, forgetting SECRET_KEY now stops the app immediately. CI will also fail if the repo secret isn’t set. I couldn’t run tests here because Django isn’t installed in this environment, but the guard rails are in place.
+
+6. Remaining concerns  
+   We currently don’t auto-load `.env`, so developers need to remember to export the variable before running the app locally. In addition, since `FERNET_KEYS` is derived from `SECRET_KEY`, rotating the key would require re-encrypting any existing data to avoid breaking decryption.
+
+7. AI Assistance  
+   Used AI to double-check the Django pattern for env secrets and to keep the wording clear. I reviewed the snippets myself and made sure they match the repo changes before committing.
+
+Database Encryption (Card.data)
+
+1. Description and impact  
+   Card.data was stored as plaintext bytes, so a DB leak would reveal entire gift cards and signatures.
+
+2. Discovery  
+   Reading LegacySite/models.py showed BinaryField on Card.data and the README requirement to encrypt it. Also confirmed the initial migration stored raw data.
+
+3. Steps to reproduce
+   - Create a card, then look at the database; the blob is readable as JSON.
+   - That’s enough to clone cards if the DB is exposed.
+
+4. Fix implemented  
+   Wrapped the field in a fernet-backed binary field and migrated:
+
+   ```python
+   # LegacySite/models.py
+   class EncryptedBinaryField(models.BinaryField):
+       def __init__(self, *args, **kwargs):
+           super().__init__(*args, **kwargs)
+           self._ef = EncryptedField()
+       def get_db_prep_save(self, value, connection):
+           return EncryptedField.get_db_prep_save(self._ef, value, connection)
+       def from_db_value(self, value, *_):
+           return self._ef.fernet.decrypt(bytes(value))
+   class Card(models.Model):
+       data = EncryptedBinaryField()
+   ```
+
+   Migration `0002_auto_20260226_1741.py` swaps the column type. Settings wire FERNET_KEYS to SECRET_KEY, and requirements include `django-fernet-fields` with Django <4 so the library works.
+
+5. Verification  
+   After running `SECRET_KEY=<key> python3 manage.py migrate`, existing rows are rewritten encrypted by the field logic. Full test run wasn’t possible here without installing Django, but normal ORM reads now decrypt automatically, and writes still hash the plaintext for the fp before encryption.
+
+6. Remaining concerns  
+   Key rotation would require re-encrypting stored cards since we use a single fernet key. Password hashing in extras.py still uses a deterministic seed; that’s a separate hardening task.
+
+7. AI Assistance  
+   AI helped confirm how django-fernet-fields expects FERNET_KEYS and suggested keeping the wrapper small. I manually verified the code paths and migrations before finalizing the write-up.

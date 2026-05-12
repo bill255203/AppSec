@@ -1,0 +1,3 @@
+django<4 # lock to Django 3.x so fernet_fields still works (force_text exists)
+python-dotenv
+django-fernet-fields

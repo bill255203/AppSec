@@ -1,0 +1,163 @@
+Assignment 1 – Module 3
+Coverage, Fuzzing, and Bug Fixes
+Author: Bill Liao
+Repository: https://github.com/NYUAppSecCF/assignment-1-module-3-pl2999-ui
+Release Tag: assign1mod3handin
+
+============================================================
+Overview
+============================================================
+
+This module extends the hardening of the giftcardreader by adding
+coverage-focused tests, performing AFL++ fuzzing, identifying new
+memory safety bugs, and fixing their root causes.
+
+Two distinct vulnerabilities were discovered through fuzzing:
+
+1. Heap buffer overflow in animate()
+2. Stack buffer overflow in animate()
+
+Both were triggered by malformed animated message type 3 records for animation
+
+============================================================
+Coverage Additions
+============================================================
+
+Before fuzzing, coverage analysis revealed that parts of the animation
+interpreter were not fully exercised.
+
+## cov1.gft
+
+Purpose:
+
+- Exercises opcode 0x07 (display instruction)
+- Exercises register read/write operations
+- Forces execution of the animation loop
+
+Effect:
+
+- animate() loop executed
+- puts(msg) path covered
+- Multiple opcode branches now executed
+
+## cov2.gft
+
+Purpose:
+
+- Exercises jump instructions (opcode 0x09 and 0x10)
+- Exercises conditional branch logic
+- Tests loop behavior in the interpreter
+
+Effect:
+
+- Control flow inside animate() improved coverage
+- Branch coverage increased in lcov report
+
+============================================================
+Fuzzing Process
+============================================================
+
+The binary was compiled with AFL instrumentation:
+
+    afl-clang-fast -g -O0 giftcardreader.c -o giftcardreader.afl
+
+Seed inputs:
+
+- cov1.gft
+- cov2.gft
+- previous valid testcases
+
+Fuzzer execution:
+
+    afl-fuzz -i afl_in -o afl_out -- ./giftcardreader.afl 1 @@
+
+The fuzzer was allowed to run for over two hours.
+
+Multiple crashes were generated under:
+
+    afl_out/default/crashes/
+
+Two distinct crashes were selected and saved as:
+
+    testcases/invalid/fuzzer1.gft
+    testcases/invalid/fuzzer2.gft
+
+============================================================
+Write-Up for fuzzer1.gft — message-pointer heap overflow
+============================================================
+
+Overview  
+Animated (type 3) records could move the animation cursor (`mptr`) outside the
+32-byte message buffer, leading to heap buffer overflows on reads/writes.
+
+Analysis  
+What is the issue? `0x03` in `animate()` did `mptr += (char)arg1` with no
+bounds check; later opcodes dereferenced `*mptr`.  
+Why does this occur? The interpreter trusted unvalidated offsets from the
+embedded program; attacker-controlled bytes could jump the cursor OOB.  
+Impact? OOB heap access crashed under ASAN and could corrupt heap metadata in
+unsanitized builds.
+
+Proof of Concept  
+`testcases/invalid/fuzzer1.gft` embeds a jump that walks `mptr` past the
+32-byte buffer, reproducing the overflow in the original binary.
+
+Resolution  
+Step 1: Guard message cursor — Added `MESSAGE_BUFFER_LEN` and, in `case 0x03`,
+compute `new_mptr`; abort to `invalid_program` if it leaves `[msg, msg+31]`.  
+Step 2: Guard program counter — Validated jumps in `0x09`/`0x10` so `pc` cannot
+leave the 256-byte program region.  
+Step 3: Propagate errors — `animate()` now returns non-zero on invalid states;
+print/JSON callers bubble the status so `main` exits non-zero for bad
+animations.
+
+Results  
+ASAN and unsanitized runs no longer crash; `make test` reports fuzzer1.gft as a
+handled invalid input (exit status 1).
+
+============================================================
+Write-Up for fuzzer2.gft — register-index stack overflow
+============================================================
+
+Overview  
+Unvalidated register indices let attacker bytes index beyond the 16-byte
+`regs` array, causing stack buffer overflows.
+
+Analysis  
+What is the issue? Opcodes `0x01`, `0x02`, `0x04`, `0x05`, `0x06` accessed
+`regs[arg*]` without checking `arg* < 16`.  
+Why does this occur? The interpreter assumed “valid” programs; fuzzed inputs
+supplied arg values ≥16.  
+Impact? ASAN reported stack-buffer-overflow; unsanitized builds risked stack
+corruption and potential control-flow hijack.
+
+Proof of Concept  
+`testcases/invalid/fuzzer2.gft` sets register operands to out-of-range values,
+triggering OOB access in the original binary.
+
+Resolution  
+Step 1: Validate register operands — Each register-using opcode now checks
+`arg1/arg2 >= 16` and jumps to `invalid_program` on failure.  
+Step 2: Propagate errors — `animate()` returns the error; callers bubble it so
+malformed animations exit with non-zero status instead of crashing.
+
+Results  
+ASAN/UBSAN/unsanitized builds run clean; `make test` marks fuzzer2.gft as a
+handled invalid input (exit status 1).
+
+============================================================
+AI / Tool Usage Disclosure
+============================================================
+
+Portions of the summarizing/understanding (e.g., rewriting sanitizer findings,
+condensing root causes, polishing wording) were assisted by ChatGPT. All code
+changes, builds, and test runs were done and verified locally.
+
+============================================================
+Conclusion
+============================================================
+
+From this module I learned how to do Coverage-guided testing and AFL++ fuzzing and defensive C programming
+
+The patched giftcardreader is now more robust against malformed animated
+message inputs and memory corruption attacks.

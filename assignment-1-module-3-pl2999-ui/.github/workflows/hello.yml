@@ -1,0 +1,26 @@
+name: Module 3 CI
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  test:
+    runs-on: self-hosted
+
+    steps:
+      - name: Say hello
+        run: echo "Hello world"
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build
+        run: make
+
+      - name: Make test script executable
+        run: chmod +x runtests.sh
+
+      - name: Run tests
+        run: ./runtests.sh

@@ -1,0 +1,153 @@
+Assignment 1 – Module 2
+Security Hardening and Sanitizer Analysis
+Author: Bill Liao
+Repository: https://github.com/NYUAppSecCF/assignment-1-module-2-pl2999-ui
+Release Tag: assign1mod2handin
+
+============================================================
+Overview
+============================================================
+
+This module focuses on identifying, reproducing, and fixing security vulnerabilities
+in the provided giftcardreader application. The original implementation contained
+multiple memory safety and control-flow vulnerabilities that could be triggered by
+malformed gift card files.
+
+The goals of this module were:
+
+1. To construct malicious .gft inputs that reliably crash or hang the original binary.
+2. To analyze the root causes of these failures using sanitizers.
+3. To implement defensive fixes that prevent crashes and infinite loops.
+4. To ensure all provided and custom test cases pass successfully.
+
+The final solution was validated against both sanitized and unsanitized binaries,
+as required by the assignment.
+
+============================================================
+Analysis (3 testcases, 3 unique root causes)
+============================================================
+
+1. crash1.gft — Untrusted length field (num_bytes) leads to oversized allocation and crash
+
+Each gift card begins with a 4-byte little-endian length field (num_bytes) specifying the total size of the card payload. The original implementation blindly trusts this value and directly uses it to allocate memory for the card contents.
+
+By crafting crash1.gft to declare an extremely large num_bytes value (e.g., 0xFFFFFFFF), the program attempts to allocate an impossible amount of memory. This results in allocator failure or undefined behavior, causing a crash in the original binary (and sanitizer aborts in ASAN builds).
+
+---
+
+2. crash2.gft — Negative record count parsed as huge positive → out-of-bounds parsing
+
+The header field `number_of_gift_card_records` is a 32-bit signed integer. The original parser only read the first byte as an unsigned value and never validated it. Supplying a negative count (e.g., -66 encoded as `0xBEFFFFFF`) turns into 190 records after truncation.
+
+The parser allocates space for 190 records and enters the record loop even though the file contains zero records. It walks past the end of the payload, dereferences garbage pointers, and crashes with a segmentation fault.
+
+---
+
+3. hang.gft — Infinite loop in animation virtual machine due to non-advancing PC
+
+The embedded animation interpreter processes 3-byte instructions. Opcode 0x09 performs a relative jump using:
+
+pc += (char)arg1
+
+After each instruction, the main loop additionally increments:
+
+pc += 3
+
+If arg1 is set to -3 (0xFD), the net effect on the program counter is zero
+(jump back 3 bytes, then advance 3 bytes). As a result, pc never changes and the same instruction is executed repeatedly. This causes the interpreter to enter an infinite loop and the program hangs.
+
+============================================================
+Resolution (3 fixes aligned to the 3 testcases)
+============================================================
+
+1. Fix for crash1 — Length validation and truncated input handling
+
+- Enforce an upper bound on num_bytes using MAX_CARD_SIZE.
+- Reject zero or absurdly large length values before allocation.
+- Verify fread returns the full expected payload length.
+
+Result:
+crash1.gft is rejected gracefully with a non-zero exit code and no crash.
+
+---
+
+2. Fix for crash2 — Validate record counts as signed 32-bit values
+
+- Read the record count with `memcpy` into a 32-bit signed int to avoid truncation.
+- Reject negative counts or anything above a sane cap (set to 64 in the fix).
+- Abort parsing if the count is invalid, preventing the record loop from walking past the payload.
+
+Result:
+crash2.gft is rejected with an "invalid record count" error instead of triggering out-of-bounds parsing and a crash.
+
+---
+
+3. Fix for hang — Defensive animation execution guards
+
+- Maintain a maximum instruction step limit (e.g., 100000 iterations).
+- Detect no-progress conditions where the program counter does not advance.
+- On detection, set an error flag and abort animation execution.
+
+Result:
+hang.gft no longer runs indefinitely and the program exits cleanly with an error.
+
+============================================================
+Steps Taken
+============================================================
+
+Actions:
+
+- Analyzed crashes using AddressSanitizer and UndefinedBehaviorSanitizer
+- Designed malicious test inputs to reliably trigger each vulnerability
+- Implemented validation and defensive checks in giftcardreader.c
+
+Files Modified:
+
+- giftcardreader.c (bounds checks, record caps, safe strings)
+- makebad.py (updated attack generation)
+- module2.txt (this report)
+
+Files Added:
+
+- testcases/invalid/crash1.gft
+- testcases/invalid/crash2.gft
+- testcases/invalid/hang.gft
+- makebad.py
+
+============================================================
+Results
+============================================================
+
+All vulnerabilities were successfully mitigated.
+
+- The original binary no longer crashes or hangs on malformed inputs.
+- All provided and custom test cases pass.
+- Sanitized builds report no memory safety violations.
+- Invalid inputs exit gracefully with non-zero status codes.
+
+Test Summary:
+
+- Valid test cases: PASS
+- Invalid test cases: PASS
+- Infinite loop prevention: PASS
+
+============================================================
+Conclusion
+============================================================
+
+This module demonstrates the importance of defensive programming when handling untrusted binary inputs. The original vulnerabilities stemmed from unchecked assumptions about input correctness and control-flow behavior.
+
+By combining sanitizer-driven analysis with careful validation, the application was transformed from a crash-prone system into a robust and secure implementation. The fixes prioritize safety, correctness, and predictable failure modes without relying on sanitizer-specific behavior, ensuring real-world reliability.
+
+============================================================
+AI / Tool Usage Disclosure
+============================================================
+
+Used ChatGPT (Codex) inside the provided environment to plan patches, summarize findings, and draft text for this report. All code changes were applied locally and validated with make test and sanitizer runs.
+ChatGPT was used to assist with:
+
+- Understanding sanitizer output
+- Refining vulnerability explanations
+- Improving the clarity and structure of this write-up
+
+All code changes were reviewed, implemented, and validated by myself hooray!!

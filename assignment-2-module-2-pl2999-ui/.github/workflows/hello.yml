@@ -1,0 +1,33 @@
+name: Django CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+jobs:
+  build:
+    runs-on: self-hosted
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        run: |
+          python3 --version
+
+      - name: Install dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          pip install django
+
+      - name: Run migrations
+        run: |
+          python3 manage.py makemigrations
+          python3 manage.py migrate
+
+      - name: Run tests
+        run: |
+          python3 manage.py test

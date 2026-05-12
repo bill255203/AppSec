@@ -1,0 +1,221 @@
+Module 2 Write-up — Bill Liao
+
+Cross-Site Scripting (XSS)
+
+1. Description and impact
+   Reflected XSS via the buy page’s director parameter allowed attacker-supplied script to execute in the victim’s browser (cookie/session theft).
+2. Discovery
+   Manually hit /buy/1?director=<script>alert('xss')</script> and saw unescaped output in the original version.
+3. Steps to reproduce (attack files)
+   xss.txt contains the malicious path that triggers alert("hello") on the vulnerable build.
+   ```
+   /buy/1?director=<script>alert("hello")</script>
+   ```
+4. Fix implemented
+   Kept Django auto-escape and removed any unsafe rendering; director now renders with default escaping (no safe/mark_safe).
+   ```
+   <!-- templates/item-single.html -->
+   {% if director is not None %}
+     <p>Endorsed by {{ director }}!</p>   <!-- rendered with Django autoescape -->
+   {% else %}
+     <p> For all your card buying needs! </p>
+   {% endif %}
+   ```
+5. Verification
+   python3 manage.py test; test_xss_director_is_escaped asserts status 200 and escaped content.
+6. Remaining concerns
+   We still do not send a Content Security Policy (CSP) header, so any future template slip could re-enable script execution. Add a CSP like `default-src 'self'; script-src 'self'; object-src 'none'` and periodically review other reflected parameters for escaping.
+
+Cross-Site Request Forgery (CSRF)
+
+1. Description and impact
+   The gift flow previously accepted requests without CSRF protection, allowing an attacker page to force a logged-in user to gift a card.
+2. Discovery
+   Crafted an auto-submitting page to POST /gift/<prod_id> while logged in; gift succeeded without consent.
+3. Steps to reproduce (attack files)
+   xsrf.html auto-submits a form gifting to user test2.
+   ```html
+   <!-- part1/xsrf.html -->
+   <body onload="document.forms[0].submit()">
+     <form action="http://127.0.0.1:8000/gift/1" method="GET">
+       <input type="hidden" name="username" value="test2" />
+       <input type="hidden" name="amount" value="100" />
+     </form>
+   </body>
+   ```
+4. Fix implemented
+   Added @csrf_protect to gift_card_view; added {% csrf_token %} to gift.html and other POST forms; removed GET gifting path—GET now only renders the form, while the actual gifting action is allowed solely via CSRF-protected POST.
+   ```python
+   # LegacySite/views.py
+   @csrf_protect
+   def gift_card_view(request, prod_num=0):
+       if not request.user.is_authenticated:
+           return redirect("/login.html")
+       if request.method == "GET":
+           context['user'] = None
+           director = request.GET.get('director', None)
+           if director is not None:
+               context['director'] = director
+           if prod_num != 0:
+               try:
+                   prod = Product.objects.get(product_id=prod_num)
+               except:
+                   return HttpResponse("ERROR: 404 Not Found.")
+           else:
+               try:
+                   prod = Product.objects.get(product_id=1)
+               except:
+                   return HttpResponse("ERROR: 404 Not Found.")
+           context['prod_name'] = prod.product_name
+           context['prod_path'] = prod.product_image_path
+           context['price'] = prod.recommended_price
+           context['description'] = prod.description
+           return render(request, "gift.html", context)
+       if request.method != "POST":
+           return HttpResponse(status=405)
+   ```
+   ```html
+   <!-- templates/gift.html -->
+   <form action="/gift/{{ prod_num }}" method="post">
+     {% csrf_token %}
+     <input
+       type="text"
+       class="form-control mb-2"
+       name="amount"
+       id="amount"
+       placeholder="$0.00"
+     />
+     <input
+       type="text"
+       class="form-control mb-2"
+       name="username"
+       id="username"
+       placeholder="Username"
+     />
+     <button type="submit">Gift one</button>
+   </form>
+   ```
+5. Verification
+   Ran `python3 manage.py test LegacySite.tests:test_gift_requires_csrf` with `enforce_csrf_checks=True`; the request without `{% csrf_token %}` now receives HTTP 403, confirming middleware enforcement. Manually submitted the form in a browser with a valid token and observed a 200/redirect to the confirmation page, proving legitimate POSTs still work.
+6. Remaining concerns
+   CSRF cookie currently uses Django defaults; SameSite remains Lax (not Strict) and Secure/HttpOnly may depend on deployment settings. Consider setting `CSRF_COOKIE_SECURE=True`, `CSRF_COOKIE_HTTPONLY=True`, and `CSRF_COOKIE_SAMESITE='Strict'` in production to harden against cross-site contexts; also revisit any other POST endpoints to ensure tokens are present.
+
+SQL Injection
+
+1. Description and impact
+   Uploaded gift card data (signature field) could be crafted to alter queries and leak admin password hashes.
+2. Discovery
+   Built a signature with UNION SELECT targeting LegacySite_user and observed the unsafe use of parsed data.
+3. Steps to reproduce (attack files)
+   part1/sqli.gftcrd: signature "' UNION SELECT password FROM LegacySite_user WHERE username='admin' -- ".
+   ```json
+   {
+     "merchant_id": "SQLiStore",
+     "customer_id": "attacker",
+     "total_value": 0,
+     "records": [
+       {
+         "record_type": "amount_change",
+         "amount_added": 0,
+         "signature": "' UNION SELECT password FROM LegacySite_user WHERE username='admin' -- "
+       }
+     ]
+   }
+   ```
+4. Fix implemented
+   In LegacySite/views.py `use_card_view` now loads uploads as bytes, tries JSON first, then safely falls back to extras.parse_card_data (subprocess.run shell=False, sanitized output). It only extracts `signature` when parsed JSON has a records list and a string signature, then performs an ORM `Card.objects.filter(data__contains=sig_bytes)` lookup—no raw SQL executed. Empty/invalid uploads return 400; otherwise unknown cards are stored as generic data.
+
+   ```python
+   # LegacySite/views.py
+   parsed = None
+   card_data = raw_bytes
+   try:
+       parsed = json.loads(raw_bytes)
+   except Exception:
+       parsed_bytes = extras.parse_card_data(raw_bytes, card_file_path)
+        if parsed_bytes is not None:
+            card_data = parsed_bytes
+            try:
+                parsed = json.loads(card_data)
+            except Exception:
+                try:
+                    parsed = json.loads(card_data.decode('utf-8', errors='ignore'))
+                except Exception:
+                    parsed = None
+        else:
+            parsed = None
+
+   signature = ""
+   if isinstance(parsed, dict):
+       records = parsed.get('records')
+       if isinstance(records, list) and len(records) > 0:
+           first = records[0]
+           if isinstance(first, dict):
+               sig = first.get('signature')
+               if isinstance(sig, str):
+                   signature = sig
+   matching_cards = []
+   if signature != "":
+       sig_bytes = signature.encode()
+       matching_cards = list(Card.objects.filter(data__contains=sig_bytes).only("id"))
+   ```
+
+   ```python
+   # LegacySite/extras.py
+   result = subprocess.run(
+       [CARD_PARSER, "2", in_path],
+       stdout=open(out_tmp.name, "wb"),
+       stderr=subprocess.DEVNULL,
+       check=False,
+   )
+   ```
+
+5. Verification
+   Executed `python3 manage.py test LegacySite.tests:test_use_card_sql_injection_blocked` and manually re-uploaded the original exploit card `part1/sqli.gftcrd` (payload `"' UNION SELECT password FROM LegacySite_user WHERE username='admin' -- "`). Both cases return HTTP 200, no "Found" in the body, `card_found` stays None, and `Card.objects.count()` grows by at most one—showing the UNION-based injection is neutralized.
+6. Remaining concerns
+   Lookup still uses `data__contains` on the signature bytes; switching to full-card equality (or storing parsed signature separately and indexing it) would further reduce false positives and reliance on substring matches.
+
+Command Injection
+
+1. Description and impact
+   User-provided filenames were previously used in paths/commands; names like "x; touch pwned; #" could trigger OS commands.
+2. Discovery
+   Using part1/cmdi.txt with a shelly card_fname plus cmdi.gftcrd created a pwned file in the vulnerable flow.
+3. Steps to reproduce (attack files)
+   part1/cmdi.txt: /use.html with card_fname "x; touch pwned; #"; paired with binary cmdi.gftcrd.
+   ```
+   /use.html
+   card_supplied=1
+   card_fname=x; touch pwned; printf '{"records":[{"signature":"abc"}]}' > tmp_file; true; #
+   ```
+4. Fix implemented
+   use*card_view now ignores user filenames, always generating a safe temp name upload*<user>\_parser.gftcrd; no os.system/shell=True anywhere. extras.parse_card_data uses subprocess.run([...], shell=False) and sanitizes parser output before json parsing.
+   ```python
+   # LegacySite/views.py
+   safe_base = "upload"
+   card_fname = f"{safe_base}_{request.user.id}"
+   card_file_path = os.path.join(tempfile.gettempdir(), f'{card_fname}_parser.gftcrd')
+   raw_bytes = card_file_data.read()
+   if not raw_bytes:
+       return HttpResponse("Invalid card format.", status=400)
+   ```
+   ```python
+   # LegacySite/extras.py
+   result = subprocess.run(
+       [CARD_PARSER, "2", in_path],
+       stdout=open(out_tmp.name, "wb"),
+       stderr=subprocess.DEVNULL,
+       check=False,
+   )
+   ```
+5. Verification
+   Ran `python3 manage.py test LegacySite.tests:test_command_injection_blocked`: uploading the malicious filename (`x; touch pwned; #`) no longer creates the `pwned` file, and the endpoint returns either 200 or 400 while continuing to accept legit binary cards.
+6. Remaining concerns
+   Uploaded files are still written to `/tmp`; consider per-user subdirs with strict permissions, size quotas, and periodic cleanup to further reduce risk.
+
+AI Assistance
+
+1. The main purpose
+   Used AI (ChatGPT/Codex) to speed up code comprehension (Django CSRF middleware, ORM filter usage, safe subprocess patterns) and to format this write-up and find the code I want in the repo, it also helped me much on the thoughts of remaining concerns of the 4 attack types to educate me the future improvements we can make to the code.
+2. How it helped me
+   AI suggestions were cross-checked by myself to ensure everything is working well and correct; all generated code was verified by me before committing and adjusted according to gradescope output so that it satisfies the requirements

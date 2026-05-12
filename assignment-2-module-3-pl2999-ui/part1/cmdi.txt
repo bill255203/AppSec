@@ -1,0 +1,3 @@
+/use.html
+card_supplied=1
+card_fname=x; touch pwned; printf '{"records":[{"signature":"abc"}]}' > tmp_file; true; #
